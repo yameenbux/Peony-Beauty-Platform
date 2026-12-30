@@ -24,11 +24,11 @@ Made by YSB Designs.
 <br/>
 
 > [!NOTE]
-> **Reading this without a technical background?** Start at *The problem*, *Two
-> screens, one diary* and *Free, Pro and Pro+*. Those three explain what Booked
-> In is and what it does for someone running a beauty business on her own.
-> Everything from *How the pieces fit* onwards is for whoever maintains the
-> code.
+> **Reading this without a technical background?** Skip *At a glance* and start
+> at *The problem*, *Two screens, one diary* and *Free, Pro and Pro+*. Those
+> three explain what Booked In is and what it does for someone running a beauty
+> business on her own. The left-hand column of the contents table is yours; the
+> right-hand one is for whoever maintains the code.
 
 ### How to read the diagrams
 
@@ -42,6 +42,61 @@ actually travels.
 | 🟩 **Pale mint** | Built, tested and working today |
 | 🟨 **Sand, dashed border** | Written down, not built, not sold as built |
 | ⬜ **Blush** | A person, or something outside the product |
+
+---
+
+## At a glance
+
+| | |
+| :--- | :--- |
+| **What it is** | Booking software for UK hair and beauty professionals who work alone. One page per studio, at `booked-in.co.uk/her-slug`. |
+| **Stack** | Postgres 16 · Supabase — row level security, PostgREST, edge functions, `pg_cron` · Deno and TypeScript · vanilla HTML, CSS and JavaScript · Render · Stripe · Resend |
+| **Shape** | Three static pages and a database. No framework, no bundler, no npm dependency in anything that ships — every page is a file you can open. |
+| **Where the logic is** | In Postgres. **73 functions**, 60 of them `SECURITY DEFINER`; **18 tables**, row level security on every one; **33 migrations**; **9 cron jobs**; 3 edge functions. |
+| **Reachable from a browser** | **13 functions** for a stranger, **19 more** for a signed-in studio, and nothing else. A migration that widens that quietly does not apply — it raises. |
+| **Tested by** | **38 suites.** 29 build a throwaway Postgres 16 cluster and run against real SQL; 7 drive real Chromium against a served build; 2 type-check and exercise the edge functions under Deno. |
+| **Live** | [booked-in.co.uk](https://booked-in.co.uk). Email delivering to real inboxes; subscription billing proved end to end against a Stripe sandbox, not yet against the live account. |
+
+### Four things worth opening the code for
+
+**1 · Double booking is impossible, not unlikely.** The refusal is a Postgres
+exclusion constraint over a `tstzrange`, not an `if` in application code — so it
+holds under concurrency rather than narrowing the window. Fifty simultaneous
+attempts on one slot produce exactly one booking. → [*Nothing can
+double-book*](#nothing-can-double-book)
+
+**2 · Authorisation is audited by the schema itself.** `lockdown()` holds the
+list of what `anon` and a signed-in studio may call, revokes everything else,
+and then **raises** — failing the migration — on five patterns that have each
+caused a real hole in this database. Every fix ships with a test that proves the
+hole **open** on the unpatched schema first, because a test that only checks the
+fix cannot tell you the fix was ever needed. → [*What the audit
+found*](#what-the-audit-found)
+
+**3 · A legal obligation modelled as a constraint, not a reminder.** Lash and
+tint treatments need a patch test 24–48 hours ahead, or the insurance that was
+supposed to cover a reaction may not. The platforms that sell appointments leave
+that part in a notebook. Here the database refuses the booking, and booking the
+test *is* the record. → [*The one thing that is not a
+convenience*](#the-one-thing-that-is-not-a-convenience)
+
+**4 · Accessibility enforced by a trigger.** Twelve trade palettes, six contrast
+pairs each, checked on every insert and update against WCAG ratios computed in
+SQL. A palette that fails is rejected rather than shipped. → [*A barber's page is
+not blush*](#a-barbers-page-is-not-blush)
+
+### Contents
+
+| For anyone | For whoever maintains it |
+| :--- | :--- |
+| [The problem, in one picture](#the-problem-in-one-picture) | [One booking, end to end](#one-booking-end-to-end) |
+| [Two screens, one diary](#two-screens-one-diary) | [How the pieces fit](#how-the-pieces-fit) |
+| [Nothing can double-book](#nothing-can-double-book) | [Who may call what](#who-may-call-what) |
+| [Free, Pro and Pro+](#free-pro-and-pro) | [What the audit found](#what-the-audit-found) |
+| [The one thing that is not a convenience](#the-one-thing-that-is-not-a-convenience) | [What the sandbox run found](#what-the-sandbox-run-found) |
+| [Two trades, one platform](#two-trades-one-platform) | [**Technical reference**](#technical-reference) — schema, API surface, migrations |
+| [A barber's page is not blush](#a-barbers-page-is-not-blush) | [This repository](#this-repository) · [Running the tests](#running-the-tests) |
+| [The card she posts](#the-card-she-posts) | [Turning it on](#turning-it-on) · [The diagrams](#the-diagrams) |
 
 ---
 
@@ -115,16 +170,40 @@ both satisfy it: the second to commit raises `23P01` and rolls back.
 > Postgres on demand, so it is a claim you can check rather than one you have to
 > take on trust.
 
-The same transaction boundary is why a losing booking never emails anybody: the
-mail trigger fires `AFTER INSERT`, so a row the constraint rolls back takes its
-queued confirmation with it. Thirty racing bookings produce one booking and
-exactly two emails.
+---
+
+## One booking, end to end
+
+Everything a stranger can do to this database goes through one function. She
+taps a time; her browser sends a single `POST`; and from there it is Postgres
+all the way down, which is what makes each refusal below checkable rather than
+hopeful.
+
+<img src="assets/diagrams/04-the-write-path.svg" alt="One POST entering book(), passing four refusals and the exclusion constraint, writing a booking and queueing two emails — or being refused" width="100%">
+
+| | Where it lives | Why there |
+| :--- | :--- | :--- |
+| **The honeypot** | `book()`, first — it costs nothing | The field is in the page, but the check cannot be in the page: the function is callable without it |
+| **The hourly limits** | `check_booking_limits()`, against `booking_limit` | Per email, per IP, per studio. An IP is stored as a salted hash, never in the clear |
+| **The patch test** | `require_patch_test()` | A treatment that needs one cannot be booked by somebody who has not had one in time |
+| **The address** | `book()`, if she travels to clients | A booking with nowhere to go is refused outright rather than confirmed and chased |
+| **The slot** | `booking_no_overlap`, an `EXCLUDE USING gist` | Two transactions cannot both satisfy it, whatever the application believes |
+| **The email** | `on_booking_mail()`, `AFTER INSERT` | Inside the same transaction, so a booking the constraint rolls back takes its confirmation with it |
+
+The last row is the one that is easy to get wrong. Queue the email from
+application code after the insert returns and the forty-nine losers of a race
+each send somebody a confirmation for an appointment that does not exist.
+Thirty racing bookings produce one booking and exactly two emails.
+
+`send-mail` then claims a batch `for update skip locked`, so two senders cannot
+take the same work, a crashed sender's rows come back after five minutes, and a
+pick-up no longer costs a delivery attempt.
 
 ---
 
 ## How the pieces fit
 
-<img src="assets/diagrams/04-how-it-fits.svg" alt="Three static pages talking to Postgres through security-definer functions, with edge functions for mail and Stripe" width="100%">
+<img src="assets/diagrams/05-how-it-fits.svg" alt="Three static pages talking to Postgres through security-definer functions, with edge functions for mail and Stripe" width="100%">
 
 Three static pages, no framework and no build step — every page is a file you
 can open. All the logic that matters is in the database, where it can be tested
@@ -139,18 +218,50 @@ other studio.
 > `platform_setting`, where `006` was storing a service-role key; and
 > `set_plan()` would have let anybody put any studio on Pro.
 >
-> `lockdown()` is a standing audit now rather than a one-off. It holds the
-> allowed list, revokes everything else, and **raises** rather than repairs on
-> the three things no later migration should reintroduce: a policy handing a
-> whole table to `anon`, `anon` holding `SELECT` on `tenant`, and a trigger
-> function left `SECURITY INVOKER`. Every migration that creates a function
-> must end with `select lockdown();` — `platform/README.md` says why.
+> `lockdown()` grew out of that, and is a standing audit now rather than a
+> one-off. Every migration that creates a function must end with
+> `select lockdown();` — `platform/README.md` says why, and *Who may call what*,
+> below, sets out what it allows and what it refuses.
+
+---
+
+## Who may call what
+
+<img src="assets/diagrams/06-the-trust-boundary.svg" alt="What ships to a browser — anon and authenticated — against what lives inside the database, with lockdown() revoking everything not on the list" width="100%">
+
+The key that ships in the page source is a public fact, so the only interesting
+question is what holds it can reach. Four roles, and the boundary between them
+is a list rather than a habit:
+
+| Role | May call | Where the key lives |
+| :--- | :--- | :--- |
+| `anon` | 13 functions, and `select` on one view | In the page source, on purpose |
+| `authenticated` | those 13, plus 19 that read and write **her own** rows | A session, after sign-in |
+| the function owner | all 73 — this is what `SECURITY DEFINER` borrows | Nowhere; it is not a login |
+| `service_role` | everything, bypassing every policy | Edge function secrets and cron. **Never** in a browser or a tracked file |
+
+`lockdown()` is what keeps that table true. It is not a one-off hardening
+script: it runs at the end of every migration, revokes every grant that is not
+on its two lists, and then **raises** — failing the migration — rather than
+quietly repairing, on five things that have each been a real hole here:
+
+| It refuses | Because |
+| :--- | :--- |
+| a policy written `using (true)` | it opens every column of the table, including ones added to it a year later — which is how her bank details became world-readable |
+| `anon` holding `SELECT` on `tenant` | the public read is `get_studio()`, which builds its JSON field by named field — so a column added to `tenant` next year is not in it by default |
+| a trigger left `SECURITY INVOKER` | it runs as whoever fired it, so everything in its body must be granted to her — and it breaks on her first edit, in production |
+| a view anyone may write through | a simple view over one table is auto-updatable, so a `DELETE` on it reaches the table underneath |
+| a table with RLS and no policy, still granted | RLS does not gate `TRUNCATE` |
+
+Each of those lines is a bug that shipped. The function returns the number of
+grants it made — **32** — so a migration that silently widens the surface
+changes a number somebody reads.
 
 ---
 
 ## Free, Pro and Pro+
 
-<img src="assets/diagrams/05-built-and-not.svg" alt="Three tiers side by side: what Free gives her, what Pro adds at ten pounds a month, what Pro+ adds at twenty-four, and the five things written down but not built" width="100%">
+<img src="assets/diagrams/07-built-and-not.svg" alt="Three tiers side by side: what Free gives her, what Pro adds at ten pounds a month, what Pro+ adds at twenty-four, and the five things written down but not built" width="100%">
 
 Pro now carries the thing that pays for it. **Rebooking** watches how long it
 has been since each client's last appointment, against an interval set per
@@ -490,6 +601,163 @@ second assertion is the one the old code fails.
 
 ---
 
+# Technical reference
+
+## The schema
+
+Eighteen tables, row level security enabled on all eighteen. Seven of them
+carry **no policy at all**, which is the schema saying *nobody but a definer
+function touches this* — and since `032`, `lockdown()` enforces that reading by
+revoking the default grants Supabase hands out at creation, because RLS alone
+does not stop a `TRUNCATE`.
+
+<img src="assets/diagrams/08-the-schema.svg" alt="The eighteen tables and how they relate: tenant at the centre, with services, openings, closures, clients, bookings, patch tests, nudges, the outbox and the waiting list" width="100%">
+
+| Table | Holds | Worth knowing |
+| :--- | :--- | :--- |
+| `tenant` | one studio: slug, trade, plan, timezone, venue, deposit details | 37 columns now, from 9 at `001`. `anon` holds nothing on it — it carries her bank details |
+| `service` | her treatments: price, duration, photo, patch-test hours, the gaps either side | Seeded from her trade at signup — `trade_seed` — and hers to change from the first edit |
+| `opening` / `closure` | the hours she works, and the days she has blocked out | Two of the three tables `lockdown()` allows a blanket read policy on — a booking page needs them, and they say nothing about a person |
+| `booking` | the appointment | `EXCLUDE USING gist` over `tstzrange(starts_at, ends_at)` where `status = 'confirmed'` |
+| `client` | a person, not a name on a booking | One list per studio. An address given once is remembered |
+| `patch_test` | a dated test, tied to the booking that was the test | The record an insurer asks for. The window and lifetime are hers |
+| `mail_outbox` | queued mail | Leased `for update skip locked`; pruned after 30 days |
+| `waitlist` | who wants a cancellation | Offered within the minute of one appearing |
+| `rebook_nudge` / `patch_nudge` / `trial_notice` | proof a message was sent | Primary keys, so "once only" is a constraint rather than care |
+| `erasure` | a client erased, and when the rest may go | Tombstone now, purge on cron, insurance record kept |
+| `booking_limit` | one row of caps | Missing row means no limits: fails open, never shut |
+| `trade_seed` / `trade_palette` | the twelve trades: starting treatments, and colours | A palette that fails a contrast pair is rejected on insert |
+| `reserved_slug` / `platform_setting` | slugs nobody may take, and settings | `setting()` takes a key and answers for three of them — `site_url`, `from_name`, `functions_url` — and nothing else. It used to return any row, including a service-role key |
+| `slot_taken` *(view)* | `tenant_id`, `starts_at`, `ends_at` | Read only since `029`. `security_invoker = false`, so the read works for `anon`; the writes are revoked |
+
+## The API surface
+
+There is no REST layer to review: PostgREST exposes the database, and what a
+browser may reach is exactly these two lists, held in `lockdown()`.
+
+**Callable by anyone — `anon` and `authenticated` (13)**
+
+| | |
+| :--- | :--- |
+| `get_studio(slug)` | her page: treatments, hours, venue, brand, plan |
+| `free_slots(slug, service, from, to)` | only the gaps long enough for that treatment |
+| `book(slug, service, starts, name, email, phone, trap, address)` | the only way a booking is written |
+| `get_booking(ref, token)` · `cancel_booking(ref, token)` | her client's own manage page: the reference plus an unguessable token |
+| `join_waitlist(...)` · `leave_waitlist(token)` | the cancellation list |
+| `set_rebook_opt_out(client, bool)` | the one-tap opt out every nudge carries |
+| `slug_available(slug)` · `is_pro(plan)` | signup, and what to show |
+| `trade_profile(trade)` · `trade_cancel_hours(trade)` | her palette and her cancellation window |
+| `busy_spans(from, to, gap, dur)` | gap arithmetic, shared by both pages |
+
+**Callable by a signed-in studio — `authenticated` only (19)**
+
+| | |
+| :--- | :--- |
+| `create_studio(slug, name, trade, tz)` | signup: tenant, trade seed, openings, patch-test service |
+| `my_studio()` · `my_billing()` · `my_clients()` · `my_patch_tests()` · `my_waitlist()` | her own rows, and only hers |
+| `my_earnings()` | Pro+; raises `P0006` on any other plan |
+| `studio_book(...)` · `book_series(...)` · `studio_cancel(id)` | her own diary, including standing appointments |
+| `set_closure(date, bool, reason)` · `set_client_notes(id, text)` · `set_deposit_paid(id, bool)` | |
+| `add_patch_test(client, at, note)` · `client_record(id)` | the insurance pack, in one call |
+| `erase_client(client, keep_years)` | right to erasure, without destroying the defence |
+| `photo_prefix()` · `plan_state(plan, until, trial, sub)` · `my_tenant_for_checkout()` | |
+
+The other 41 functions — triggers, cron jobs, helpers, `lockdown()` itself — are
+reachable only from inside the database. `set_plan()` is one of them: **a Stripe
+webhook is the only thing that may change what a studio pays**, and
+`guard_billing_columns` refuses a direct write to `plan`, `plan_until` or
+`trial_until` unless a transaction-local flag is set.
+
+## The edge functions
+
+Three, in Deno and TypeScript, type-checked under `--strict`.
+
+| | Trigger | Does |
+| :--- | :--- | :--- |
+| `send-mail` | `pg_cron`, every minute | Claims a batch from `mail_outbox` under a five-minute lease, sends through Resend, marks sent or records the error |
+| `checkout` | her dashboard | Builds a Stripe Checkout session for one of four prices, carrying the tenant in metadata |
+| `stripe-webhook` | Stripe | Verifies the signature, **re-reads the subscription from the API** rather than trusting the event, maps it to a plan |
+
+## The scheduled jobs
+
+Nine, under `pg_cron`.
+
+| Job | When | |
+| :--- | :--- | :--- |
+| `bookedin-send-mail` | `* * * * *` | drains the outbox |
+| `bookedin-reminders` | `7,22,37,52 * * * *` | the night-before reminder. Every fifteen minutes is close enough, and it keeps the query off the hour, where everything else is |
+| `bookedin-expire-plans` | `13 * * * *` | downgrades a subscription whose `plan_until` has passed |
+| `bookedin-rebook` | `18 10 * * *` | the Pro nudge, once per visit |
+| `bookedin-patch-nudge` | `38 10 * * *` | a test about to lapse |
+| `bookedin-trial-notice` | `52 9 * * *` | three days before a trial ends |
+| `bookedin-prune-ip` | `24 3 * * *` | forgets IP hashes |
+| `bookedin-prune-mail` | `41 3 * * *` | 30-day outbox retention |
+| `bookedin-purge-erasures` | `17 4 * * *` | finishes an erasure once its keep-period is up |
+
+## The migrations, in order
+
+Applied by hand in the Supabase SQL editor; `platform/README.md` says why, and
+what each one needs. Every migration that creates a function ends with
+`select lockdown();`.
+
+| | |
+| :--- | :--- |
+| `001_schema` | tenants, treatments, hours, bookings — and the exclusion constraint |
+| `002_signup` | self-serve signup, reserved slugs, `free_slots()` |
+| `003_cancel` | cancelling from both sides, and blocking out days |
+| `004_photos` | a photograph against each treatment |
+| `005_email` | the outbox, and the confirmations both pages already promised |
+| `006_cron` | run the sender every minute |
+| `007_reminders` | the reminder the day before |
+| `008_billing` | plans, and `set_plan()` |
+| `009_lockdown` | three `SECURITY DEFINER` functions `PUBLIC` could call |
+| `010_abuse` | hourly limits, the honeypot, the salted IP hash |
+| `011_clients` | the client, as more than a name on a booking |
+| `012_rebook` | the nudge that fills next month, and every rule that stops it being spam |
+| `013_brand` | her colours on her card |
+| `014_patch` | the patch test, enforced rather than hoped for |
+| `015_venue` | she travels, they come to her, or both |
+| `016_proplus` | a third tier, and no gate comparing `plan` to a literal |
+| `017_deposits` | deposits paid to her — Stripe Connect thrown out |
+| `018_earn` | the waiting list, standing appointments, the patch nudge, her hourly rate |
+| `019_sector` | it stops being a lash product other trades can log into |
+| `020_pay` | the trial, the cancellation window, `plan_state()` |
+| `021_lockdown` | the lockdown made standing rather than point-in-time |
+| `022_pgcrypto_path` | where `pgcrypto` actually lives on Supabase |
+| `023_tenant_read` | `tenant` stops being a public read — her bank details |
+| `024_mail_lease` | a pick-up stops costing a delivery attempt |
+| `025_paylink` | a payment link cannot be a `javascript:` URI |
+| `026_trigger_privilege` | two triggers that ran as the caller |
+| `027_patch_test_seed` | three trades whose pages nobody could book on |
+| `028_trade_palette` | twelve palettes, and the contrast trigger |
+| `029_slot_taken_readonly` | `anon` could delete every booking in the database |
+| `030_launch_hardening` | the Pro+ paywall, outbox retention, the IP prune |
+| `031_trial_notice` | tell her the trial is ending, before it does |
+| `032_service_tables` | the default ACL, a fourth time, on seven tables at once |
+| `033_erasure` | the right to erasure, without destroying her insurance defence |
+
+> [!NOTE]
+> Migrations are numbered and forward-only. There are no down migrations: a
+> mistake is corrected by a numbered fix, which is why `009`, `021`, `023`,
+> `025`, `026`, `029` and `032` all exist and why each of them is readable as a
+> record of what went wrong.
+
+## How a hole is closed here
+
+Every one of the five privilege bugs was fixed the same way, and the discipline
+is the point:
+
+1. **Reproduce it against a real cluster.** `test_slot_taken.sh` empties both
+   studios' diaries with one statement on an unpatched schema.
+2. **Assert the hole is open** *before* the migration is applied. A test that
+   only checks the fix cannot tell you the fix was ever needed, nor when
+   somebody reopens it.
+3. **Apply the migration, assert it is shut.**
+4. **Teach `lockdown()` the shape of the mistake**, so the next one fails a
+   migration instead of reaching production.
+
+---
+
 ## This repository
 
 | Path | |
@@ -500,8 +768,13 @@ second assertion is the one the old code fails.
 | `platform/` | thirty-three migrations, three edge functions, thirty-eight test suites |
 | `vendor/` | supabase-js, served from here rather than a CDN |
 | `scripts/` | the generators: diagrams, icons, share cards, type |
-| `assets/diagrams/` | the pictures in this file, as source and as SVG |
+| `assets/diagrams/` | the pictures in this file, as source and as SVG, numbered in the order they appear |
 | `index.html`, `demo/` | the original èllash page this grew out of |
+
+Roughly 26,000 lines written for Booked In, excluding the èllash page and
+`vendor/`: 6,900 of SQL across the migrations, 8,400 of tests, 10,000 of
+front end, and 428 of TypeScript in the three edge functions. The ratio of the
+second number to the first two is the one worth noticing.
 
 Nothing on any page is fetched from anybody else, with one named exception:
 Cloudflare Web Analytics, which the privacy notice describes and which the
@@ -600,7 +873,7 @@ keys look alike and a comment that mentions one is not a leak.
 
 ## The diagrams
 
-Five SVGs, and the connectors animate. GitHub renders mermaid in a fenced block
+Eight SVGs, and the connectors animate. GitHub renders mermaid in a fenced block
 but cannot animate it and cannot theme it, so these are built rather than
 inlined. The sources stay in the repo as text, so a diagram is still something
 you can edit and diff:
@@ -616,9 +889,16 @@ diagrams follow GitHub's theme, and it keeps a `prefers-reduced-motion` guard so
 anybody who has asked their machine for less movement gets a still picture.
 
 > [!NOTE]
-> **Do not add a `font-family` override to that stylesheet.** Mermaid sizes every
-> box for the font it measured with *before* the stylesheet is added, so changing
-> the face afterwards clips the last line of a label.
+> **Nothing in that stylesheet may change how wide the text is.** Mermaid sizes
+> every box for the font it measured with *before* the stylesheet is added, so a
+> `font-family` override clips the last line of a label — and a `font-weight`
+> override on a cluster title clips its last character, which is how
+> "Supabase" shipped as "Supabas" in `05-how-it-fits` for weeks. The stylesheet sets
+> colour, stroke and animation, and nothing else.
+
+Seven of the eight are flowcharts; `08-the-schema.mmd` is an `erDiagram`, which
+paints its own boxes rather than honouring `classDef`, so the same palette is
+applied to it by selector.
 
 Rendering needs a Chromium and mermaid:
 

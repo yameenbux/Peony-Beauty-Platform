@@ -1,0 +1,22 @@
+flowchart LR
+    CL["<b>Her client</b><br/>taps 09:00<br/>one POST"]
+    BOOK["<b>book()</b><br/>security definer<br/>the only way a booking<br/>is ever written"]
+    GATE{"<b>Four refusals</b><br/>honeypot · hourly<br/>limits · patch test<br/>in date · an address,<br/>if she travels"}
+    EXC["<b>booking_no_overlap</b><br/>exclude using gist<br/>the second commit<br/>raises 23P01"]
+    ROW[("<b>booking</b> confirmed<br/><b>on_booking_mail()</b><br/>after insert, same<br/>transaction")]
+    OUT[("<b>mail_outbox</b><br/>hers and her client's<br/>claimed for update<br/>skip locked")]
+    RESEND["<b>send-mail</b><br/>every minute<br/>→ Resend"]
+    NO["<b>Refused</b> — a sentence saying what to do instead.<br/>Nothing is queued: a row the constraint rolls back<br/>takes its confirmation with it."]
+
+    CL --> BOOK --> GATE
+    GATE -->|"all four pass"| EXC
+    EXC -->|"the slot was free"| ROW --> OUT --> RESEND
+    GATE -->|"any one fails"| NO
+    EXC -->|"the slot was taken"| NO
+
+    classDef bicore fill:#43192A,stroke:#B8465C,stroke-width:3px,color:#FAEFF0
+    classDef bilive fill:#E6F4EC,stroke:#2E7D5B,stroke-width:2px,color:#2A1119
+    classDef biext fill:#F5ECEE,stroke:#A5808D,stroke-width:1.5px,color:#2A1119
+    class BOOK,GATE,EXC bicore
+    class ROW,OUT,RESEND bilive
+    class CL,NO biext

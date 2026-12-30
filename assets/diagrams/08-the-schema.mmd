@@ -1,0 +1,39 @@
+erDiagram
+    tenant  ||--o{ service     : offers
+    tenant  ||--o{ opening     : "works these hours"
+    tenant  ||--o{ closure     : "is away"
+    tenant  ||--o{ client      : "her list alone"
+    tenant  ||--o{ booking     : ""
+    tenant  ||--o{ waitlist    : ""
+    tenant  |o--o| trial_notice : ""
+    service ||--o{ booking     : "what was booked"
+    client  |o--o{ booking     : ""
+    client  ||--o{ patch_test  : "the dated record"
+    client  |o--o| rebook_nudge : "once per visit"
+    client  |o--o| patch_nudge  : "once per test"
+    client  |o--o| erasure      : "forgotten"
+    booking |o--o| patch_test   : "booking it IS the record"
+    booking ||--o{ mail_outbox  : "queued after insert"
+
+    tenant {
+        uuid id PK
+        uuid owner FK "auth.users"
+        text slug UK "her page is /her-slug"
+        text trade "one of twelve palettes"
+        text plan "free · pro · pro_plus"
+        timestamptz trial_until
+        text deposit_bank "anon must never read this"
+    }
+    booking {
+        timestamptz starts_at "half the exclusion range"
+        timestamptz ends_at "the other half"
+        text status "only confirmed is constrained"
+        text client_address "only if she travels"
+    }
+    patch_test {
+        timestamptz tested_at "the window is hers"
+    }
+    mail_outbox {
+        timestamptz sent_at "null means unsent"
+        int attempts "a pick-up must not cost one"
+    }

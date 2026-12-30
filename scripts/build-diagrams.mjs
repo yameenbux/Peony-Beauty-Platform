@@ -64,18 +64,33 @@ const STYLE = `
 .bilive .nodeLabel,.bitodo .nodeLabel,.biext .nodeLabel,
 .bilive foreignObject div,.bitodo foreignObject div,.biext foreignObject div{color:var(--ink)!important;fill:var(--ink)!important}
 .cluster>rect{fill:none!important;stroke:var(--ext-line)!important;stroke-width:1.5px!important;rx:10}
-.cluster .nodeLabel,.cluster-label foreignObject div{color:var(--soft)!important;font-weight:700!important}
+/* Colour only. A cluster title is measured and its box sized BEFORE this
+ * stylesheet lands, so making it bolder here widens the text inside a box
+ * that is already too narrow and clips the last character — "Supabase" came
+ * out "Supabas". Same trap as the font-family note above. */
+.cluster .nodeLabel,.cluster-label foreignObject div{color:var(--soft)!important}
 .edgeLabel,.edgeLabel foreignObject div,.edgeLabel span{color:var(--soft)!important;background:var(--paper)!important;fill:var(--soft)!important}
 /* mermaid puts a rect behind each edge label and fills it its own grey */
 .edgeLabel rect,rect.edgeLabel{fill:var(--paper)!important;opacity:1!important}
 .flowchart-link,path.flowchart-link{stroke:var(--core-line)!important;stroke-width:2px!important}
 marker path,defs marker path{fill:var(--core-line)!important;stroke:var(--core-line)!important}
 
+/* erDiagram paints its own boxes and lines rather than using classDef, so the
+ * palette above has to be applied by selector. Scoped to .er so the five
+ * flowcharts are untouched. */
+.er.entityBox{fill:var(--live-fill)!important;stroke:var(--live-line)!important;stroke-width:2px!important}
+.er.attributeBoxOdd,.er.attributeBoxEven{fill:var(--paper)!important;stroke:var(--live-line)!important}
+.er.entityLabel,text.er.entityLabel{fill:var(--ink)!important;font-weight:700!important}
+.er.relationshipLine{stroke:var(--core-line)!important;stroke-width:2px!important;fill:none!important}
+#entity-relationship-diagram text,g.er text{fill:var(--ink)!important}
+.er.relationshipLabelBox{fill:var(--paper)!important;opacity:1!important}
+.er.relationshipLabel,text.er.relationshipLabel{fill:var(--soft)!important}
+
 /* the connectors animate, so you can see which way the information travels */
-.flowchart-link{stroke-dasharray:9 5;animation:bi-flow 1.1s linear infinite}
+.flowchart-link,.er.relationshipLine{stroke-dasharray:9 5;animation:bi-flow 1.1s linear infinite}
 @keyframes bi-flow{to{stroke-dashoffset:-14}}
 @media (prefers-reduced-motion: reduce){
-  .flowchart-link{animation:none;stroke-dasharray:none}
+  .flowchart-link,.er.relationshipLine{animation:none;stroke-dasharray:none}
 }
 `;
 

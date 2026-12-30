@@ -1,0 +1,35 @@
+flowchart TB
+    subgraph SHIP["What ships to a browser"]
+        direction LR
+        ANON["<b>anon</b><br/>the key in the page source<br/>13 functions, and nothing else"]
+        AUTH["<b>authenticated</b><br/>a signed-in studio<br/>those 13, plus 19 of her own"]
+    end
+
+    subgraph NEVER["Never in a browser"]
+        SR["<b>service_role</b><br/>bypasses every policy<br/>edge functions and cron only"]
+    end
+
+    subgraph CORE["Inside the database"]
+        direction TB
+        DEF["<b>60 security definer functions</b><br/>every write goes through one,<br/>so every write can be checked"]
+        TBL[("<b>18 tables</b><br/>row level security on all of them")]
+        VW["<b>slot_taken</b><br/>three columns, read only<br/>a write here used to reach booking"]
+        INT["<b>41 functions nothing outside can call</b><br/>triggers, cron jobs, helpers"]
+    end
+
+    LD["<b>lockdown()</b><br/>revokes every grant not on the list,<br/>then <i>raises</i> rather than repairs on:<br/>a policy that says using (true) ·<br/>anon reading tenant · an invoker trigger ·<br/>a writable view · RLS with no policy"]
+
+    ANON --> DEF
+    AUTH --> DEF
+    ANON -->|"read only"| VW
+    DEF --> TBL
+    DEF --> INT
+    SR --> TBL
+    LD -.->|"runs at the end of<br/>every migration"| CORE
+
+    classDef bicore fill:#43192A,stroke:#B8465C,stroke-width:3px,color:#FAEFF0
+    classDef bilive fill:#E6F4EC,stroke:#2E7D5B,stroke-width:2px,color:#2A1119
+    classDef biext fill:#F5ECEE,stroke:#A5808D,stroke-width:1.5px,color:#2A1119
+    class DEF,LD,SR bicore
+    class TBL,VW,INT bilive
+    class ANON,AUTH biext
